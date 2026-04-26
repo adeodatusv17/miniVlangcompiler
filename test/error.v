@@ -6,6 +6,8 @@ struct User {
 }
 
 fn main() int {
-    mut values := [1, 2, 3
-    return values[0]
+    mut users := [User{name: 'a', points: 1}, User{name: 'b', points: 2}]
+    if (users[0].points > 0 {
+        return users[0].points
+    }
 }

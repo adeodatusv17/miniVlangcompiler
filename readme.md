@@ -30,6 +30,7 @@ g++ -std=c++17 lex.yy.c parser.tab.c frontend.cpp -o compiler -lfl
 - semantic analysis after parsing
 - `module` and `import`
 - function declarations with typed parameters and optional return types
+- methods with receivers like `fn (u User) score() int`
 - function calls
 - variable declarations with `:=`
 - typed declarations with `=`
@@ -37,13 +38,16 @@ g++ -std=c++17 lex.yy.c parser.tab.c frontend.cpp -o compiler -lfl
 - assignment to variables, indexed array elements, and struct members
 - arithmetic, comparison, logical, and unary expressions
 - `if / else if / else`
-- `for condition {}` and infinite `for {}`
+- conditional loops like `for (x < y) {}` and infinite `for {}`
 - `return`, `break`, and `continue`
 - struct declarations
+- struct literals like `User{name: 'sam', points: 10}`
 - struct member access like `box.width`
 - array types like `[]int`
 - array literals like `[1, 2, 3]`
+- arrays of structs like `[User{...}, User{...}]`
 - indexed expressions like `arr[i]`
+- C-style loops like `for mut i := 0; i < n; i = i + 1 {}`
 - newline-based statement separation, so semicolons are optional
 
 ## Semantic Checks
@@ -64,16 +68,14 @@ g++ -std=c++17 lex.yy.c parser.tab.c frontend.cpp -o compiler -lfl
 ## Limitations
 
 - this is still a practical V-like subset, not the full V language specification
-- struct literals like `User{ name: 'a', points: 10 }` are not supported yet
-- array-of-struct initialization syntax is not supported yet
 - full V type system support is not implemented
 - no enums, interfaces, generics, sum types, maps, or pattern matching
-- no full `for i := 0; ...; ...` style loop grammar
-- no methods, receivers, or module resolution beyond basic parsing
+- no module resolution beyond basic parsing
 - no standard library integration beyond basic builtin checks like `print`, `println`, and `len`
 - semantic analysis is limited to frontend checks and does not include full type inference or backend code generation
 
 ## Notes
 
-- parentheses around `if` and `for` conditions are accepted, but not required
+- conditional `if` and `for` forms currently require parentheses around the condition
+- C-style `for` loops use the form `for init; condition; update {}`
 - the project currently focuses on correctness of parsing and semantic validation for a core subset of V

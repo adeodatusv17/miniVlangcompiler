@@ -5,18 +5,17 @@ struct User {
     points int
 }
 
-fn score(user User) int {
+fn (user User) score() int {
     return user.points
 }
 
 fn main() int {
-    mut values := [1, 2, 3]
-    values[0] = values[1] + 4
+    mut users := [User{name: 'sam', points: 1}, User{name: 'lee', points: 2}]
+    users[0].points = users[0].score() + 4
 
-    if len(values) > 2 {
-        values[2] = values[0]
+    if (len(users) > 1) {
+        println(users[1].score())
     }
 
-    println(values[0])
-    return values[2]
+    return users[0].points
 }

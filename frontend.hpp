@@ -143,10 +143,22 @@ struct IfStmt : Stmt {
     Stmt* else_branch;
 };
 
+struct ForClause {
+    Stmt* init = nullptr;
+    Expr* condition = nullptr;
+    Stmt* update = nullptr;
+};
+
 struct ForStmt : Stmt {
-    ForStmt(Expr* cond, BlockStmt* body_stmt, SourceLocation location);
+    ForStmt(Stmt* init_stmt,
+            Expr* cond,
+            Stmt* update_stmt,
+            BlockStmt* body_stmt,
+            SourceLocation location);
     ~ForStmt() override;
+    Stmt* init;
     Expr* condition;
+    Stmt* update;
     BlockStmt* body;
 };
 
@@ -188,12 +200,15 @@ struct ImportDecl : TopLevel {
 
 struct FunctionDecl : TopLevel {
     FunctionDecl(std::string fn_name,
+                 Parameter* receiver_param,
                  std::vector<Parameter>* parameter_list,
                  std::string ret_type,
                  BlockStmt* fn_body,
                  SourceLocation location);
     ~FunctionDecl() override;
     std::string name;
+    bool has_receiver = false;
+    Parameter receiver;
     std::vector<Parameter> params;
     std::string return_type;
     BlockStmt* body;
@@ -227,6 +242,8 @@ struct SymbolInfo {
 struct FunctionInfo {
     SourceLocation loc;
     std::string name;
+    bool has_receiver = false;
+    Parameter receiver;
     std::vector<Parameter> params;
     std::string return_type;
     bool is_builtin = false;
@@ -264,9 +281,11 @@ private:
     void analyze_toplevel(const TopLevel* item);
     void analyze_function(const FunctionDecl* fn);
     void analyze_stmt(const Stmt* stmt);
+    void analyze_loop_helper_stmt(const Stmt* stmt);
     void analyze_block(const BlockStmt* block, bool create_scope);
     std::string analyze_expr(const Expr* expr);
     std::string analyze_assign_target(const Expr* expr, bool* assignable, bool* mutable_target);
+    std::string method_key(const std::string& type_name, const std::string& method_name) const;
 
     void push_scope();
     void pop_scope();

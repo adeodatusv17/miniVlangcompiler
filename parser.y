@@ -39,6 +39,7 @@ static char* dup_string(const std::string& value) {
     vlang::BlockStmt* block;
     vlang::TopLevel* top;
     vlang::Program* program;
+    vlang::ForClause* for_clause;
     vlang::Parameter* param;
     vlang::StructField* struct_field;
     vlang::StructFieldInit* struct_field_init;
@@ -54,8 +55,9 @@ static char* dup_string(const std::string& value) {
 %token MUT IF ELSE FOR RETURN FN MODULE IMPORT BREAK CONTINUE STRUCT
 %token EQ NE LE GE AND OR DECL_ASSIGN SEP ARRAY_PREFIX
 
-%type <expr> expr primary postfix array_literal
+%type <expr> expr primary postfix array_literal struct_literal
 %type <stmt> stmt decl assign return_stmt if_stmt for_stmt expr_stmt break_stmt continue_stmt else_clause
+%type <stmt> simple_stmt simple_stmt_opt
 %type <block> block
 %type <top> top_item module_decl import_decl function_decl struct_decl
 %type <program> program
@@ -64,8 +66,11 @@ static char* dup_string(const std::string& value) {
 %type <tops> top_items maybe_top_items
 %type <params> param_list_opt param_list
 %type <param> param
+%type <for_clause> for_clause
 %type <struct_fields> struct_field_list struct_field_list_opt
 %type <struct_field> struct_field
+%type <struct_field_inits> struct_field_init_list struct_field_init_list_opt
+%type <struct_field_init> struct_field_init
 %type <str> type_spec return_type_opt
 
 %left OR
@@ -176,10 +181,18 @@ struct_field
 function_decl
     : FN ID '(' param_list_opt ')' return_type_opt block
       {
-          $$ = new vlang::FunctionDecl($2, $4, $6 ? $6 : "", $7, make_loc());
+          $$ = new vlang::FunctionDecl($2, nullptr, $4, $6 ? $6 : "", $7, make_loc());
           std::free($2);
           if ($6 != nullptr) {
               std::free($6);
+          }
+      }
+    | FN '(' param ')' ID '(' param_list_opt ')' return_type_opt block
+      {
+          $$ = new vlang::FunctionDecl($5, $3, $7, $9 ? $9 : "", $10, make_loc());
+          std::free($5);
+          if ($9 != nullptr) {
+              std::free($9);
           }
       }
     ;
@@ -284,6 +297,19 @@ stmt
     | block { $$ = $1; }
     ;
 
+simple_stmt
+    : decl { $$ = $1; }
+    | assign { $$ = $1; }
+    | expr_stmt { $$ = $1; }
+    ;
+
+simple_stmt_opt
+    : /* empty */
+      { $$ = nullptr; }
+    | simple_stmt
+      { $$ = $1; }
+    ;
+
 decl
     : MUT ID DECL_ASSIGN expr
       {
@@ -322,10 +348,10 @@ return_stmt
     ;
 
 if_stmt
-    : IF expr block
-      { $$ = new vlang::IfStmt($2, $3, nullptr, make_loc()); }
-    | IF expr block ELSE else_clause
-      { $$ = new vlang::IfStmt($2, $3, $5, make_loc()); }
+    : IF '(' expr ')' block
+      { $$ = new vlang::IfStmt($3, $5, nullptr, make_loc()); }
+    | IF '(' expr ')' block ELSE else_clause
+      { $$ = new vlang::IfStmt($3, $5, $7, make_loc()); }
     ;
 
 else_clause
@@ -335,9 +361,31 @@ else_clause
 
 for_stmt
     : FOR block
-      { $$ = new vlang::ForStmt(nullptr, $2, make_loc()); }
-    | FOR expr block
-      { $$ = new vlang::ForStmt($2, $3, make_loc()); }
+      { $$ = new vlang::ForStmt(nullptr, nullptr, nullptr, $2, make_loc()); }
+    | FOR '(' expr ')' block
+      { $$ = new vlang::ForStmt(nullptr, $3, nullptr, $5, make_loc()); }
+    | FOR for_clause block
+      {
+          $$ = new vlang::ForStmt($2->init, $2->condition, $2->update, $3, make_loc());
+          delete $2;
+      }
+    ;
+
+for_clause
+    : simple_stmt_opt SEP expr SEP simple_stmt_opt
+      {
+          $$ = new vlang::ForClause();
+          $$->init = $1;
+          $$->condition = $3;
+          $$->update = $5;
+      }
+    | simple_stmt_opt SEP SEP simple_stmt_opt
+      {
+          $$ = new vlang::ForClause();
+          $$->init = $1;
+          $$->condition = nullptr;
+          $$->update = $4;
+      }
     ;
 
 break_stmt
@@ -392,6 +440,39 @@ array_elements
       {
           $$ = $1;
           $$->push_back($3);
+      }
+    ;
+
+struct_field_init_list_opt
+    : /* empty */
+      { $$ = new std::vector<vlang::StructFieldInit>(); }
+    | struct_field_init_list
+      { $$ = $1; }
+    ;
+
+struct_field_init_list
+    : struct_field_init
+      {
+          $$ = new std::vector<vlang::StructFieldInit>();
+          $$->push_back(*$1);
+          delete $1;
+      }
+    | struct_field_init_list ',' struct_field_init
+      {
+          $$ = $1;
+          $$->push_back(*$3);
+          delete $3;
+      }
+    ;
+
+struct_field_init
+    : ID ':' expr
+      {
+          $$ = new vlang::StructFieldInit();
+          $$->loc = make_loc();
+          $$->name = $1;
+          $$->value = $3;
+          std::free($1);
       }
     ;
 
@@ -477,6 +558,16 @@ primary
       { $$ = $2; }
     | array_literal
       { $$ = $1; }
+    | struct_literal
+      { $$ = $1; }
+    ;
+
+struct_literal
+    : ID '{' struct_field_init_list_opt '}'
+      {
+          $$ = new vlang::StructLiteralExpr($1, $3, make_loc());
+          std::free($1);
+      }
     ;
 
 separators_opt

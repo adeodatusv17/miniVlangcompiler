@@ -5,22 +5,20 @@ struct Box {
     height int
 }
 
-fn area(box Box) int {
+fn (box Box) area() int {
     return box.width * box.height
 }
 
-fn first(values []int) int {
-    return values[0]
-}
-
 fn main() int {
-    mut data []int = [5, 6, 7]
-    mut i := 0
+    mut boxes := [Box{width: 2, height: 3}, Box{width: 4, height: 5}]
 
-    for i < len(data) {
-        data[i] = data[i] + 1
-        i = i + 1
+    for mut i := 0; i < len(boxes); i = i + 1 {
+        println(boxes[i].area())
     }
 
-    return first(data)
+    if (boxes[0].area() < boxes[1].area()) {
+        return boxes[1].area()
+    } else {
+        return boxes[0].area()
+    }
 }

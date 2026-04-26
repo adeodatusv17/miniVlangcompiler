@@ -5,12 +5,16 @@ struct User {
     points int
 }
 
-fn main() int {
-    mut values := [1, true]
-    mut index := false
-    values[index] = 3
+fn (user User) score() int {
+    return user.points
+}
 
-    mut answer := 0
-    answer = score(answer)
-    return values[0].missing
+fn main() int {
+    mut users := [User{name: 'a', points: 1}, User{name: 'b', points: 2}]
+    users[0].missing = 3
+
+    mut index := false
+    users[index].points = 7
+
+    return users[0].unknown()
 }

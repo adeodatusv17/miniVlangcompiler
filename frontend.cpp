@@ -159,11 +159,17 @@ IfStmt::~IfStmt() {
     delete else_branch;
 }
 
-ForStmt::ForStmt(Expr* cond, BlockStmt* body_stmt, SourceLocation location)
-    : Stmt(location), condition(cond), body(body_stmt) {}
+ForStmt::ForStmt(Stmt* init_stmt,
+                 Expr* cond,
+                 Stmt* update_stmt,
+                 BlockStmt* body_stmt,
+                 SourceLocation location)
+    : Stmt(location), init(init_stmt), condition(cond), update(update_stmt), body(body_stmt) {}
 
 ForStmt::~ForStmt() {
+    delete init;
     delete condition;
+    delete update;
     delete body;
 }
 
@@ -178,6 +184,7 @@ ImportDecl::ImportDecl(std::string import_name, SourceLocation location)
     : TopLevel(location), path(std::move(import_name)) {}
 
 FunctionDecl::FunctionDecl(std::string fn_name,
+                           Parameter* receiver_param,
                            std::vector<Parameter>* parameter_list,
                            std::string ret_type,
                            BlockStmt* fn_body,
@@ -186,6 +193,11 @@ FunctionDecl::FunctionDecl(std::string fn_name,
       name(std::move(fn_name)),
       return_type(std::move(ret_type)),
       body(fn_body) {
+    if (receiver_param != nullptr) {
+        has_receiver = true;
+        receiver = *receiver_param;
+        delete receiver_param;
+    }
     if (parameter_list != nullptr) {
         params.swap(*parameter_list);
         delete parameter_list;
@@ -336,9 +348,16 @@ void SemanticAnalyzer::register_functions(const Program* program) {
         FunctionInfo info;
         info.loc = fn->loc;
         info.name = fn->name;
+        info.has_receiver = fn->has_receiver;
+        info.receiver = fn->receiver;
         info.params = fn->params;
         info.return_type = normalize_type(fn->return_type.empty() ? "void" : fn->return_type);
 
+        if (fn->has_receiver && !is_known_type(fn->receiver.type_name)) {
+            add_error(fn->receiver.loc,
+                      "method receiver '" + fn->receiver.name + "' uses unknown type '" +
+                          fn->receiver.type_name + "'");
+        }
         for (const Parameter& param : fn->params) {
             if (!is_known_type(param.type_name)) {
                 add_error(param.loc,
@@ -350,9 +369,14 @@ void SemanticAnalyzer::register_functions(const Program* program) {
                       "function '" + fn->name + "' uses unknown return type '" + info.return_type + "'");
         }
 
-        auto [it, inserted] = functions_.emplace(fn->name, info);
+        std::string key = fn->has_receiver
+                              ? method_key(fn->receiver.type_name, fn->name)
+                              : fn->name;
+        auto [it, inserted] = functions_.emplace(key, info);
         if (!inserted && !it->second.is_builtin) {
-            add_error(fn->loc, "function '" + fn->name + "' is already declared");
+            add_error(fn->loc,
+                      std::string(fn->has_receiver ? "method '" : "function '") + fn->name +
+                          "' is already declared");
         } else if (!inserted && it->second.is_builtin) {
             add_error(fn->loc, "function '" + fn->name + "' conflicts with a builtin function");
         }
@@ -384,6 +408,11 @@ void SemanticAnalyzer::analyze_function(const FunctionDecl* fn) {
     int previous_loop_depth = loop_depth_;
     current_return_type_ = normalize_type(fn->return_type.empty() ? "void" : fn->return_type);
     loop_depth_ = 0;
+
+    if (fn->has_receiver) {
+        SymbolInfo receiver_info{normalize_type(fn->receiver.type_name), fn->receiver.is_mut};
+        declare_symbol(fn->receiver.name, receiver_info, fn->receiver.loc);
+    }
 
     for (const Parameter& param : fn->params) {
         SymbolInfo info{normalize_type(param.type_name), param.is_mut};
@@ -502,6 +531,10 @@ void SemanticAnalyzer::analyze_stmt(const Stmt* stmt) {
     }
 
     if (const auto* for_stmt = dynamic_cast<const ForStmt*>(stmt)) {
+        push_scope();
+        if (for_stmt->init != nullptr) {
+            analyze_loop_helper_stmt(for_stmt->init);
+        }
         if (for_stmt->condition != nullptr) {
             std::string cond_type = analyze_expr(for_stmt->condition);
             if (cond_type != "bool" && cond_type != "unknown") {
@@ -509,8 +542,12 @@ void SemanticAnalyzer::analyze_stmt(const Stmt* stmt) {
             }
         }
         loop_depth_++;
-        analyze_block(for_stmt->body, true);
+        analyze_block(for_stmt->body, false);
+        if (for_stmt->update != nullptr) {
+            analyze_loop_helper_stmt(for_stmt->update);
+        }
         loop_depth_--;
+        pop_scope();
         return;
     }
 
@@ -526,6 +563,22 @@ void SemanticAnalyzer::analyze_stmt(const Stmt* stmt) {
             add_error(stmt->loc, "'continue' can only be used inside a loop");
         }
     }
+}
+
+void SemanticAnalyzer::analyze_loop_helper_stmt(const Stmt* stmt) {
+    if (stmt == nullptr) {
+        return;
+    }
+    if (dynamic_cast<const ReturnStmt*>(stmt) != nullptr ||
+        dynamic_cast<const IfStmt*>(stmt) != nullptr ||
+        dynamic_cast<const ForStmt*>(stmt) != nullptr ||
+        dynamic_cast<const BreakStmt*>(stmt) != nullptr ||
+        dynamic_cast<const ContinueStmt*>(stmt) != nullptr ||
+        dynamic_cast<const BlockStmt*>(stmt) != nullptr) {
+        add_error(stmt->loc, "invalid statement in for-loop header");
+        return;
+    }
+    analyze_stmt(stmt);
 }
 
 void SemanticAnalyzer::analyze_block(const BlockStmt* block, bool create_scope) {
@@ -652,26 +705,45 @@ std::string SemanticAnalyzer::analyze_expr(const Expr* expr) {
     }
 
     if (const auto* call = dynamic_cast<const CallExpr*>(expr)) {
-        const auto* callee_ident = dynamic_cast<const IdentExpr*>(call->callee);
-        if (callee_ident == nullptr) {
-            add_error(call->loc, "function call target must be an identifier");
+        const FunctionInfo* info = nullptr;
+        std::string display_name;
+        std::string receiver_type = "unknown";
+
+        if (const auto* callee_ident = dynamic_cast<const IdentExpr*>(call->callee)) {
+            auto fn_it = functions_.find(callee_ident->name);
+            if (fn_it == functions_.end()) {
+                add_error(call->loc, "call to undeclared function '" + callee_ident->name + "'");
+                for (const Expr* arg : call->args) {
+                    analyze_expr(arg);
+                }
+                return "unknown";
+            }
+            info = &fn_it->second;
+            display_name = callee_ident->name;
+        } else if (const auto* member_callee = dynamic_cast<const MemberExpr*>(call->callee)) {
+            receiver_type = normalize_type(analyze_expr(member_callee->base));
+            auto fn_it = functions_.find(method_key(receiver_type, member_callee->member));
+            if (fn_it == functions_.end()) {
+                add_error(call->loc,
+                          "call to undeclared method '" + member_callee->member + "' for type '" +
+                              receiver_type + "'");
+                for (const Expr* arg : call->args) {
+                    analyze_expr(arg);
+                }
+                return "unknown";
+            }
+            info = &fn_it->second;
+            display_name = receiver_type + "." + member_callee->member;
+        } else {
+            add_error(call->loc, "function call target must be an identifier or member access");
             for (const Expr* arg : call->args) {
                 analyze_expr(arg);
             }
             return "unknown";
         }
 
-        auto fn_it = functions_.find(callee_ident->name);
-        if (fn_it == functions_.end()) {
-            add_error(call->loc, "call to undeclared function '" + callee_ident->name + "'");
-            for (const Expr* arg : call->args) {
-                analyze_expr(arg);
-            }
-            return "unknown";
-        }
-
-        const FunctionInfo& info = fn_it->second;
-        if (info.name == "len" && call->args.size() == 1) {
+        const FunctionInfo& resolved = *info;
+        if (resolved.name == "len" && call->args.size() == 1) {
             std::string arg_type = analyze_expr(call->args[0]);
             if (!is_array_type(arg_type) && arg_type != "string" && arg_type != "unknown") {
                 add_error(call->args[0]->loc,
@@ -679,28 +751,28 @@ std::string SemanticAnalyzer::analyze_expr(const Expr* expr) {
             }
             return "int";
         }
-        if (!info.variadic && info.params.size() != call->args.size()) {
+        if (!resolved.variadic && resolved.params.size() != call->args.size()) {
             std::ostringstream out;
-            out << "function '" << info.name << "' expects " << info.params.size()
+            out << "function '" << display_name << "' expects " << resolved.params.size()
                 << " argument(s) but got " << call->args.size();
             add_error(call->loc, out.str());
         }
-        if (info.variadic && call->args.empty()) {
+        if (resolved.variadic && call->args.empty()) {
             add_error(call->loc,
-                      "builtin function '" + info.name + "' expects at least one argument");
+                      "builtin function '" + resolved.name + "' expects at least one argument");
         }
 
         for (std::size_t i = 0; i < call->args.size(); ++i) {
             std::string arg_type = analyze_expr(call->args[i]);
-            if (!info.variadic && i < info.params.size() &&
-                !type_compatible(normalize_type(info.params[i].type_name), arg_type)) {
+            if (!resolved.variadic && i < resolved.params.size() &&
+                !type_compatible(normalize_type(resolved.params[i].type_name), arg_type)) {
                 add_error(call->args[i]->loc,
-                          "argument " + std::to_string(i + 1) + " of function '" + info.name +
-                              "' expects type '" + normalize_type(info.params[i].type_name) +
+                          "argument " + std::to_string(i + 1) + " of function '" + display_name +
+                              "' expects type '" + normalize_type(resolved.params[i].type_name) +
                               "' but got '" + arg_type + "'");
             }
         }
-        return info.return_type;
+        return resolved.return_type;
     }
 
     if (const auto* index = dynamic_cast<const IndexExpr*>(expr)) {
@@ -936,6 +1008,10 @@ std::string SemanticAnalyzer::normalize_type(const std::string& type_name) const
         return type_name;
     }
     return type_name.empty() ? "void" : type_name;
+}
+
+std::string SemanticAnalyzer::method_key(const std::string& type_name, const std::string& method_name) const {
+    return normalize_type(type_name) + "." + method_name;
 }
 
 bool SemanticAnalyzer::block_contains_return(const BlockStmt* block) const {
